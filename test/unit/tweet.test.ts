@@ -150,6 +150,43 @@ describe('fetchTweet', () => {
     assert.equal(fetched?.photos[0].altText, 'A photo');
   });
 
+  it('reads facet indices as code points, not UTF-16 units', async () => {
+    // Mirrors a real post (M-1 Grand Prix, 2026-12-03) whose text was
+    // cut to '#M1グ': the API counts indices and the display range in
+    // code points, so every emoji before a span shifts its UTF-16
+    // position by one. Indices below are code-point positions.
+    const rawText = '🏆 News 🏆\n#M1グランプリ https://t.co/pic';
+    const tweet = status({
+      text: '🏆 News 🏆\n#M1グランプリ',
+      raw_text: {
+        text: rawText,
+        display_text_range: [0, 17],
+        facets: [
+          { type: 'hashtag', indices: [9, 17], original: 'M1グランプリ' },
+          {
+            type: 'media',
+            indices: [18, 34],
+            original: 'https://t.co/pic',
+          },
+        ],
+      },
+      media: {
+        photos: [
+          {
+            type: 'photo',
+            url: 'https://pbs.twimg.com/media/x.jpg',
+            width: 800,
+            height: 600,
+          },
+        ],
+      },
+    });
+    const { http } = fakeHttp(200, ok(tweet));
+    const fetched = await fetchTweet('https://x.com/jack/status/20', { http });
+    assert.equal(fetched?.text, '🏆 News 🏆\n#M1グランプリ');
+    assert.equal(fetched?.photos.length, 1);
+  });
+
   it('answers null for a post that is gone', async () => {
     const missing = fakeHttp(404, { code: 404, status: null });
     assert.equal(

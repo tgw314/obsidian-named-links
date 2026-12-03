@@ -123,8 +123,14 @@ interface Facet {
  * expanded, media facets are dropped (the media is embedded below the
  * text instead), and mentions and hashtags already read as they should.
  *
- * Facet indices are UTF-16 code units, which is what JavaScript strings
- * are indexed by, so they can be used as they arrive.
+ * Facet indices and the display range are counted in Unicode code
+ * points, while JavaScript strings are indexed in UTF-16 code units.
+ * The two agree until the post holds an emoji or another astral
+ * character, and then every span after it shifts: a post with four
+ * emoji before its hashtags lost the last three characters of the
+ * final one to the range slice ('#M1グランプリ' arrived as '#M1グ',
+ * 2026-12-03). Indices are translated through a table built once per
+ * post, `offsets[i]` being the UTF-16 index of code point `i`.
  */
 function expandText(status: Record<string, unknown>): string {
   const raw = record(status.raw_text);
@@ -133,32 +139,35 @@ function expandText(status: Record<string, unknown>): string {
   const rawText = str(raw.text);
   if (rawText === null) return plain;
 
-  let text = rawText;
-  let offset = 0;
-  const range = raw.display_text_range;
-  if (
-    Array.isArray(range) &&
-    typeof range[0] === 'number' &&
-    typeof range[1] === 'number'
-  ) {
-    text = rawText.slice(range[0], range[1]);
-    offset = range[0];
+  const offsets: number[] = [0];
+  for (const ch of rawText) {
+    offsets.push(offsets[offsets.length - 1] + ch.length);
   }
+  const pointCount = offsets.length - 1;
+  const inRange = (value: unknown): value is number =>
+    typeof value === 'number' && value >= 0 && value <= pointCount;
+
+  let text = rawText;
+  let startPoint = 0;
+  let endPoint = pointCount;
+  const range = raw.display_text_range;
+  if (Array.isArray(range) && inRange(range[0]) && inRange(range[1])) {
+    startPoint = range[0];
+    endPoint = range[1];
+    text = rawText.slice(offsets[startPoint], offsets[endPoint]);
+  }
+  const base = offsets[startPoint];
 
   const facets: Facet[] = list(raw.facets)
     .map((facet) => {
       const indices = facet.indices;
-      if (
-        !Array.isArray(indices) ||
-        typeof indices[0] !== 'number' ||
-        typeof indices[1] !== 'number'
-      ) {
+      if (!Array.isArray(indices) || !inRange(indices[0]) || !inRange(indices[1])) {
         return null;
       }
       return {
         type: str(facet.type) ?? '',
-        start: indices[0] - offset,
-        end: indices[1] - offset,
+        start: offsets[indices[0]] - base,
+        end: offsets[indices[1]] - base,
         replacement: str(facet.replacement),
       };
     })
